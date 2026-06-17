@@ -1,0 +1,32 @@
+[project]
+name = "quantlab"
+version = "0.1.0"
+description = "Personal quantitative backtesting & live advisory tool (analysis only — never auto-execution)."
+requires-python = ">=3.11"
+dependencies = [
+    "ccxt>=4.5.59",
+    "numpy>=2.0",
+    "pandas>=2.0",
+    "pyarrow>=15.0",
+    "python-dotenv>=1.0",
+    "vectorbt>=0.26",
+]
+
+[project.scripts]
+quantlab = "quantlab.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["quantlab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
