@@ -20,9 +20,10 @@ from quantlab.metrics.core import Metrics
 
 class VerdictLevel(str, Enum):
     UNTRUSTWORTHY = "untrustworthy"   # too few trades to say anything
+    OVERFIT = "overfit"               # edge does not survive OOS / deflation
     NO_EDGE = "no_edge"               # gross is negative
     COSTS_KILL_EDGE = "costs_kill"    # gross positive, net negative
-    NET_POSITIVE = "net_positive"     # net positive AND significant
+    NET_POSITIVE = "net_positive"     # net positive AND significant AND survives OOS
 
 
 @dataclass
@@ -36,9 +37,22 @@ class Verdict:
         return self.level == VerdictLevel.NET_POSITIVE
 
 
-def compute_verdict(metrics: Metrics, *, fee_pct_of_gross_target: float = 0.20) -> Verdict:
-    """Interpret the cost attribution skeptically. Centralized so CLI == dashboard."""
-    # Sample size dominates everything: a low-N strategy never shows green.
+def compute_verdict(
+    metrics: Metrics,
+    *,
+    fee_pct_of_gross_target: float = 0.20,
+    walk_forward=None,
+    deflated=None,
+) -> Verdict:
+    """Interpret the results skeptically. Centralized so CLI == dashboard.
+
+    Gating order (a green light must clear ALL of these):
+      1. enough trades to be significant,
+      2. edge survives out-of-sample (if walk-forward supplied),
+      3. deflated Sharpe is convincing after trial-counting (if supplied),
+      4. gross is positive and net is positive after costs.
+    """
+    # 1. Sample size dominates everything: a low-N strategy never shows green.
     if not metrics.is_significant:
         return Verdict(
             level=VerdictLevel.UNTRUSTWORTHY,
@@ -46,6 +60,35 @@ def compute_verdict(metrics: Metrics, *, fee_pct_of_gross_target: float = 0.20) 
             detail=(
                 "Gather more closed trades (or more history) before drawing any "
                 "conclusion. No verdict on edge can be trusted at this N."
+            ),
+        )
+
+    # 2. Out-of-sample collapse -> overfit, no matter how good in-sample looks.
+    if walk_forward is not None and walk_forward.likely_overfit_by_oos:
+        return Verdict(
+            level=VerdictLevel.OVERFIT,
+            headline="Likely overfit — edge does not survive out of sample.",
+            detail=(
+                f"In-sample per-period Sharpe {walk_forward.is_sharpe_pp:.3f} vs "
+                f"out-of-sample {walk_forward.oos_sharpe_pp:.3f} "
+                f"(OOS/IS ratio {walk_forward.divergence_ratio:.2f}, below the "
+                f"{walk_forward.divergence_threshold:.0%} threshold). The tuned "
+                "parameters captured in-sample noise, not a real edge."
+            ),
+        )
+
+    # 3. Deflated Sharpe: after counting how many configs were tried, is the
+    #    edge still convincing? DSR < 0.95 means we cannot rule out a lucky pick.
+    if deflated is not None and deflated.likely_overfit_by_dsr:
+        return Verdict(
+            level=VerdictLevel.OVERFIT,
+            headline="Likely overfit — deflated Sharpe is unconvincing after trial-counting.",
+            detail=(
+                f"Raw annualized Sharpe {deflated.raw_sharpe_annualized:.2f} across "
+                f"{deflated.n_returns} bars, but after deflating for "
+                f"{deflated.n_trials} evaluated configuration(s) the deflated Sharpe "
+                f"(P[true SR > selection benchmark]) is only {deflated.deflated_sharpe:.2f} "
+                "(want >= 0.95). The apparent edge may just be the best of many tries."
             ),
         )
 
@@ -69,14 +112,19 @@ def compute_verdict(metrics: Metrics, *, fee_pct_of_gross_target: float = 0.20) 
             detail=suggestion,
         )
 
+    survived = []
+    if walk_forward is not None:
+        survived.append("survived out-of-sample")
+    if deflated is not None:
+        survived.append(f"deflated Sharpe {deflated.deflated_sharpe:.2f}")
+    extra = (" It also " + ", ".join(survived) + ".") if survived else (
+        " Note: this run did NOT include a walk-forward/OOS or deflated-Sharpe "
+        "check — run `quantlab walkforward` before trusting it."
+    )
     return Verdict(
         level=VerdictLevel.NET_POSITIVE,
         headline="Net positive after realistic costs (at this sample size).",
-        detail=(
-            "Costs are accounted for and the strategy still nets a profit. This is "
-            "necessary but NOT sufficient — check out-of-sample and overfitting "
-            "flags (coming next) before trusting it."
-        ),
+        detail="Costs are accounted for and the strategy still nets a profit." + extra,
     )
 
 
@@ -101,14 +149,19 @@ def _fmt(value: float, pct: bool = False, dp: int = 2) -> str:
     return f"{value * 100:.{dp}f}%" if pct else f"{value:,.{dp}f}"
 
 
-def format_report(result, metrics: Metrics) -> str:
-    """Render a full plain-text report. Cost attribution is the headline."""
+def format_report(result, metrics: Metrics, *, walk_forward=None, deflated=None, monte_carlo=None) -> str:
+    """Render a full plain-text report. Cost attribution is the headline.
+
+    Optionally folds in walk-forward/OOS, deflated-Sharpe, and Monte Carlo
+    sections — and, crucially, passes those to the verdict so an OOS-failed or
+    overfit strategy can never show a green light.
+    """
     cost: CostConfig = result.cost
     fees_pct_gross = (
         metrics.total_fees / metrics.gross_pnl
         if metrics.gross_pnl > 0 else float("nan")
     )
-    verdict = compute_verdict(metrics)
+    verdict = compute_verdict(metrics, walk_forward=walk_forward, deflated=deflated)
 
     lines = []
     lines.append("=" * 72)
@@ -141,6 +194,16 @@ def format_report(result, metrics: Metrics) -> str:
     lines.append(f"    Profit factor  : {_fmt(metrics.profit_factor)}")
     lines.append(f"    Exposure       : {_fmt(metrics.exposure, pct=True)}")
     lines.append(f"    Closed trades  : {metrics.n_trades}")
+    if walk_forward is not None:
+        lines.append("")
+        lines.extend(_walk_forward_lines(walk_forward))
+    if deflated is not None:
+        lines.append("")
+        lines.extend(_deflated_lines(deflated))
+    if monte_carlo is not None:
+        lines.append("")
+        lines.extend(_monte_carlo_lines(monte_carlo))
+
     lines.append("")
     lines.append("  VERDICT")
     lines.append("  " + "-" * 50)
@@ -153,6 +216,46 @@ def format_report(result, metrics: Metrics) -> str:
     lines.append("  " + DISCLAIMER)
     lines.append("=" * 72)
     return "\n".join(lines)
+
+
+def _walk_forward_lines(wf) -> list[str]:
+    ln = ["  WALK-FORWARD / OUT-OF-SAMPLE (overfitting defense)", "  " + "-" * 50]
+    headline = "IN-SAMPLE (OPTIMISTIC)" if wf.headline_is_optimistic else "OUT-OF-SAMPLE (headline)"
+    ln.append(f"    OOS split at    : {wf.oos_start}  (headline = {headline})")
+    ln.append(f"    best params     : {wf.best_params}   from {wf.n_configs_this_run} configs")
+    ln.append(f"    IS  Sharpe (ann): {_fmt(wf.is_metrics.sharpe)}   OOS Sharpe (ann): {_fmt(wf.oos_metrics.sharpe)}")
+    ratio = wf.divergence_ratio
+    ln.append(f"    OOS/IS ratio    : {_fmt(ratio)} (threshold {wf.divergence_threshold:.0%})")
+    if wf.likely_overfit_by_oos:
+        ln.append("    FLAG            : LIKELY OVERFIT — edge does not survive out of sample.")
+    else:
+        ln.append("    OOS check       : edge holds up out of sample (necessary, not sufficient).")
+    return ln
+
+
+def _deflated_lines(d) -> list[str]:
+    ln = ["  DEFLATED SHARPE (trial-counting correction)", "  " + "-" * 50]
+    ln.append(f"    raw Sharpe (ann): {_fmt(d.raw_sharpe_annualized)}  over {d.n_returns} bars")
+    ln.append(f"    trials counted  : {d.n_trials}   selection benchmark SR*: {_fmt(d.expected_max_sharpe)} (per-period)")
+    ln.append(f"    PSR (SR>0)      : {_fmt(d.psr_vs_zero)}")
+    ln.append(f"    DEFLATED Sharpe : {_fmt(d.deflated_sharpe)}   (P[edge real after {d.n_trials} trials]; want >= 0.95)")
+    if d.likely_overfit_by_dsr:
+        ln.append("    FLAG            : deflated Sharpe unconvincing — may be a lucky pick.")
+    return ln
+
+
+def _monte_carlo_lines(mc) -> list[str]:
+    ln = ["  MONTE CARLO (robustness)", "  " + "-" * 50]
+    block = f", mean block {mc.mean_block:g} bars" if mc.mean_block else ""
+    ln.append(f"    method          : {mc.method}{block}")
+    ln.append(f"    runs / seed     : {mc.n_runs:,} / {mc.seed}  (reproducible)")
+    if mc.optimistic_warning:
+        ln.append(f"    WARNING         : {mc.optimistic_warning}")
+    ln.append(f"    prob of loss    : {_fmt(mc.prob_of_loss, pct=True)}")
+    p = mc.return_percentiles
+    ln.append("    return pctiles  : " + "  ".join(f"p{q}={_fmt(p[q], pct=True)}" for q in (5, 25, 50, 75, 95)))
+    ln.append(f"    worst-case DD   : {_fmt(mc.worst_case_drawdown, pct=True)}   median DD: {_fmt(mc.median_drawdown, pct=True)}")
+    return ln
 
 
 def _wrap(text: str, width: int = 66):

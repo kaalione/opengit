@@ -148,10 +148,71 @@ class Metrics:
 def compute_metrics(result, report: ReportConfig | None = None) -> Metrics:
     """Compute the full metric set from a :class:`BacktestResult`."""
     report = report or ReportConfig()
-    equity = result.portfolio.value()
-    returns = result.returns
+    return _compute(
+        equity=result.portfolio.value(),
+        returns=result.returns,
+        trades=result.trades,
+        in_market=result.in_market,
+        periods_per_year=result.periods_per_year,
+        total_fees=result.total_fees,
+        total_slippage=result.total_slippage,
+        gross_pnl=result.gross_pnl,
+        net_pnl=result.net_pnl,
+        report=report,
+    )
+
+
+def compute_metrics_for_window(result, start, end, report: ReportConfig | None = None) -> Metrics:
+    """Compute metrics restricted to timestamps in [start, end).
+
+    Used by walk-forward to measure the IS and OOS segments of a single full run
+    without re-fitting — warmup indicators legitimately use earlier bars, but the
+    reported numbers cover only the window. Costs/trades are attributed by the
+    trade's ENTRY time.
+    """
+    report = report or ReportConfig()
+    equity = pd.Series(result.portfolio.value())
+    eq_window = equity[(equity.index >= start) & (equity.index < end)]
+    ret_window = pd.Series(result.returns)
+    ret_window = ret_window[(ret_window.index >= start) & (ret_window.index < end)]
+    im = result.in_market
+    im_window = im[(im.index >= start) & (im.index < end)]
+
     trades = result.trades
-    ppy = result.periods_per_year
+    if len(trades):
+        mask = (trades["entry_time"] >= start) & (trades["entry_time"] < end)
+        tr = trades.loc[mask]
+    else:
+        tr = trades
+
+    return _compute(
+        equity=eq_window,
+        returns=ret_window,
+        trades=tr,
+        in_market=im_window,
+        periods_per_year=result.periods_per_year,
+        total_fees=float(tr["fees"].sum()) if len(tr) else 0.0,
+        total_slippage=float(tr["slippage"].sum()) if len(tr) else 0.0,
+        gross_pnl=float(tr["gross_pnl"].sum()) if len(tr) else 0.0,
+        net_pnl=float(tr["net_pnl"].sum()) if len(tr) else 0.0,
+        report=report,
+    )
+
+
+def _compute(
+    *,
+    equity,
+    returns,
+    trades,
+    in_market,
+    periods_per_year,
+    total_fees,
+    total_slippage,
+    gross_pnl,
+    net_pnl,
+    report: ReportConfig,
+) -> Metrics:
+    ppy = periods_per_year
     rf = report.risk_free_rate_annual
 
     eq = pd.Series(equity).dropna()
@@ -176,12 +237,12 @@ def compute_metrics(result, report: ReportConfig | None = None) -> Metrics:
         total_return=total_return,
         win_rate=win_rate,
         profit_factor=profit_factor,
-        exposure=float(result.in_market.mean()) if len(result.in_market) else float("nan"),
-        n_trades=int(result.n_trades),
-        total_fees=float(result.total_fees),
-        total_slippage=float(result.total_slippage),
-        gross_pnl=float(result.gross_pnl),
-        net_pnl=float(result.net_pnl),
+        exposure=float(pd.Series(in_market).mean()) if len(in_market) else float("nan"),
+        n_trades=int(len(trades)),
+        total_fees=float(total_fees),
+        total_slippage=float(total_slippage),
+        gross_pnl=float(gross_pnl),
+        net_pnl=float(net_pnl),
         periods_per_year=ppy,
         risk_free_rate_annual=rf,
         min_trades_for_confidence=report.min_trades_for_confidence,

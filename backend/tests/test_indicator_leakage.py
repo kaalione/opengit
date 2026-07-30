@@ -12,7 +12,10 @@ import pytest
 
 from quantlab.indicators.atr import atr
 from quantlab.indicators.base import LeakageError, assert_no_leakage
+from quantlab.indicators.momentum import roc
 from quantlab.indicators.moving_average import sma
+from quantlab.indicators.rsi import rsi
+from quantlab.strategies import STRATEGIES
 from quantlab.strategies.sma_crossover import SmaCrossover
 from tests.conftest import make_ohlcv
 
@@ -29,11 +32,22 @@ def test_atr_does_not_leak():
     assert_no_leakage(lambda d: atr(d, 14), df)
 
 
-def test_sma_crossover_strategy_indicators_do_not_leak():
-    df = make_ohlcv(n=300, seed=5)
-    strat = SmaCrossover(fast=20, slow=50)
-    for name, fn in strat.indicators():
-        assert_no_leakage(fn, df), name
+def test_rsi_does_not_leak():
+    df = make_ohlcv(n=300, seed=9)
+    assert_no_leakage(lambda d: rsi(d, 14), df)
+
+
+def test_roc_does_not_leak():
+    df = make_ohlcv(n=300, seed=10)
+    assert_no_leakage(lambda d: roc(d, 30), df)
+
+
+def test_all_strategy_indicators_do_not_leak():
+    df = make_ohlcv(n=400, seed=5)
+    for key, cls in STRATEGIES.items():
+        strat = cls()  # default params
+        for name, fn in strat.indicators():
+            assert_no_leakage(fn, df), f"{key}:{name}"
 
 
 # --- positive controls: the detector must CATCH real leakage ----------------
