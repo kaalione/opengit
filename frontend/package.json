@@ -1,0 +1,23 @@
+{
+  "name": "quant-tool-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dashboard for quant-tool. Displays backend-computed numbers only — never recomputes metrics. Analysis only; never places orders.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "^15.4.5",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5.6"
+  }
+}
