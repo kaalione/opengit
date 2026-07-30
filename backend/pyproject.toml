@@ -1,0 +1,35 @@
+[project]
+name = "quantskeptic"
+version = "0.1.0"
+description = "Honest quantitative backtesting & live trading-analysis tool. Analysis only — never places orders."
+readme = "README.md"
+authors = [
+    { name = "Linus", email = "linus@sowelcome.io" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "ccxt>=4.5.70",
+    "numba>=0.57",
+    "numpy>=2.4.6",
+    "pandas>=3.0.5",
+    "pyarrow>=25.0.0",
+    "python-dotenv>=1.2.2",
+    "typer>=0.27.0",
+    "vectorbt>=0.26",
+]
+
+[project.scripts]
+quantskeptic = "quantskeptic.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[build-system]
+requires = ["uv_build>=0.8.17,<0.9.0"]
+build-backend = "uv_build"

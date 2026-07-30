@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+
+# Data cache — real market data is fetched, never committed
+.cache/
+
+# Secrets
+.env
+
+# Node
+node_modules/
+.next/
