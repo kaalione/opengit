@@ -6,6 +6,7 @@ factors are derived from the bar size — never a hard-coded constant.
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime, timezone
 
@@ -69,7 +70,21 @@ class CcxtProvider(AssetDataProvider):
                 raise ProviderError("ccxt is not installed.") from exc
             if not hasattr(ccxt, self.exchange_id):
                 raise ProviderError(f"Unknown ccxt exchange {self.exchange_id!r}.")
-            self._exchange = getattr(ccxt, self.exchange_id)({"enableRateLimit": True})
+            exchange = getattr(ccxt, self.exchange_id)({"enableRateLimit": True})
+            # ccxt hard-sets its requests session's trust_env = False, so the
+            # session ignores both the HTTPS_PROXY and the REQUESTS_CA_BUNDLE /
+            # SSL_CERT_FILE env vars. Behind an egress proxy that re-terminates
+            # TLS (corporate networks, sandboxes), that makes every fetch either
+            # bypass the proxy or fail cert verification against a private CA.
+            # Re-enabling trust_env restores standard requests behaviour, and we
+            # point verify at the CA bundle explicitly for good measure. We never
+            # disable verification — with no bundle set, ccxt's certifi chain
+            # (and, now, any env-configured proxy) stays in effect.
+            exchange.session.trust_env = True
+            ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
+            if ca_bundle and os.path.exists(ca_bundle):
+                exchange.session.verify = ca_bundle
+            self._exchange = exchange
         return self._exchange
 
     def fetch_ohlcv(self, symbol: str, timeframe: str | None = None, *, start, end=None) -> pd.DataFrame:
