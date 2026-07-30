@@ -109,11 +109,17 @@ class CcxtProvider(AssetDataProvider):
                 if not batch:
                     break
                 rows.extend(batch)
-                next_cursor = batch[-1][0] + step_ms
+                last_ts = batch[-1][0]
+                next_cursor = last_ts + step_ms
                 if next_cursor <= cursor:  # no progress -> stop to avoid infinite loop
                     break
                 cursor = next_cursor
-                if len(batch) < 1000:
+                # Stop once the newest bar reaches the present. We must NOT stop
+                # merely because a page came back short: exchanges cap page size
+                # very differently (Coinbase 300, Kraken 720, Binance 1000), and
+                # a short-but-not-empty page is normal mid-history — treating it
+                # as the end silently truncated multi-year fetches to one page.
+                if last_ts >= end_ms - step_ms:
                     break
                 time.sleep(exchange.rateLimit / 1000)
         except Exception as exc:  # ccxt raises many exception types
