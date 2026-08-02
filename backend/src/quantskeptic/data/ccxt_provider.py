@@ -26,6 +26,7 @@ class CcxtProvider(AssetDataProvider):
     """
 
     asset_class = "crypto"
+    liveness = "realtime"  # crypto via ccxt can be genuinely live
 
     def __init__(self, exchange_id: str = "binance", cache=None) -> None:
         super().__init__(cache=cache)

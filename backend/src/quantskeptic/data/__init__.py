@@ -12,11 +12,13 @@
 from .base import AssetDataProvider, annualization_factor, timeframe_to_seconds, validate_ohlcv
 from .cache import ParquetCache
 from .ccxt_provider import CcxtProvider
+from .tiingo_provider import TiingoProvider
 
 __all__ = [
     "AssetDataProvider",
     "CcxtProvider",
     "ParquetCache",
+    "TiingoProvider",
     "annualization_factor",
     "timeframe_to_seconds",
     "validate_ohlcv",

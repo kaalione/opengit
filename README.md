@@ -22,40 +22,61 @@ and says why.
 It actively defends against the four ways an honest-looking backtest still
 lies:
 
-| Lie | Defense (status) |
+| Lie | Defense (all tested) |
 | --- | --- |
-| **Look-ahead leakage** | Signals decided on bar T's close can only fill at bar T+1's open (tested); every indicator/strategy must pass a truncation-invariance leakage test, re-verified by the engine on every run (tested). ✅ built |
-| **Optimistic risk modelling** | Costs on by default; zero-cost runs require an explicit `--unrealistic` flag; slippage is ATR-scaled with a floor and always adverse (tested). ✅ built |
-| **Statistical insignificance** | Sample-size guard: below 30 closed trades (configurable) every verdict leads with "N too small to trust". ✅ built |
-| **Overfitting** | Walk-forward IS/OOS split, IS-vs-OOS divergence flag, trial counting + deflated Sharpe. 🔜 next phase |
+| **Look-ahead leakage** | Signals decided on bar T's close can only fill at bar T+1's open; every indicator/strategy must pass a truncation-invariance leakage test, re-verified by the engine on every run. |
+| **Optimistic risk modelling** | Costs on by default; zero-cost runs require an explicit `--unrealistic` flag; slippage is ATR-scaled with a floor and always adverse. Monte Carlo defaults to a streak-preserving block bootstrap; the i.i.d. shuffle is labelled "OPTIMISTIC on drawdown". Live-vs-backtest comparison flags when the model is kinder than observed reality. |
+| **Statistical insignificance** | Sample-size guard: below 30 closed trades (configurable) every verdict leads with "N too small to trust". Deflated Sharpe reports P[skill] next to the raw Sharpe. |
+| **Overfitting** | Walk-forward IS/OOS split (headline = OOS only), IS-vs-OOS divergence flag, persistent cross-session trial counting + deflated Sharpe (Bailey & López de Prado). |
 
-## Current status (phase 1 of the build order)
+## Current status
 
-Built and tested:
+Built and tested (103 pytest tests):
 
-- **Backend** (`backend/`, Python 3.11, managed with [uv](https://docs.astral.sh/uv/)):
-  - Data layer: `AssetDataProvider` interface; `CcxtProvider` (crypto, default
-    binance) with pagination, closed-bars-only guarantee, parquet cache with
-    hit/miss reporting, strict OHLCV validation that **refuses** bad data.
-    Annualization is a property of provider/timeframe (crypto 365, stocks 252,
-    intraday derived) — never a global constant.
-  - Backtest engine (vectorbt): next-bar-open fills, adverse ATR-scaled
-    slippage, fees, per-trade gross/fees/slippage/net decomposition that is
-    asserted to reconcile with the engine's own P&L.
-  - Metrics: CAGR, Sharpe, Sortino, max drawdown, avg drawdown recovery, win
-    rate, profit factor, exposure, trade count, total fees — risk-free rate
-    stated explicitly on every report.
-  - Strategies: base class + SMA crossover, RSI mean-reversion, momentum —
-    all pass the leakage test.
-  - 54 pytest tests, including the two headline honesty proofs (below).
-- **Frontend** (`frontend/`, Next.js + TypeScript): scaffold only. Displays
-  backend-computed numbers verbatim; **never recomputes metrics**, so the
-  dashboard and CLI can never diverge. Dashboard panels, WebSocket push, and
-  the live advisory panel come in a later phase.
+- **Data layer**: `AssetDataProvider` interface; `CcxtProvider` (crypto,
+  default binance, genuinely live) and `TiingoProvider` (US stocks, free
+  tier = end-of-day; split+dividend adjusted prices asserted, unadjusted
+  data refused). Pagination, closed-bars-only guarantee, parquet cache with
+  hit/miss reporting, strict validation that **refuses** bad data.
+  Annualization is provider/timeframe-scoped (crypto 365, stocks 252,
+  intraday derived) — never a global constant.
+- **Backtest engine** (vectorbt): next-bar-open fills, adverse ATR-scaled
+  slippage, fees, per-trade gross/fees/slippage/net decomposition asserted
+  to reconcile with the engine's own P&L.
+- **Overfitting defense**: `walkforward` selects params in-sample, reports
+  headline metrics out-of-sample only (IS-only output exists only behind an
+  explicit flag, labelled OPTIMISTIC); overfit flag when OOS Sharpe < 50%
+  of IS Sharpe; trial counts persist across sessions (a corrupt registry
+  refuses to silently reset); deflated Sharpe via stdlib NormalDist.
+- **Monte Carlo**: stationary block bootstrap of realized bar returns
+  (default, preserves losing streaks) and i.i.d. trade shuffle (explicitly
+  labelled optimistic); 10,000 runs default; seeded RNG with the seed
+  logged on every report; P(loss), return percentiles (5/25/50/75/95),
+  worst-case drawdown.
+- **Live comparison**: append-only JSONL log of real manual trades
+  (`log-trade`), report comparing real fills vs modeled slippage/fees, with
+  a "MODEL TOO KIND — raise the slippage parameters" suggestion when
+  reality is consistently worse than the model.
+- **Metrics**: CAGR, Sharpe, Sortino, max drawdown, avg drawdown recovery,
+  win rate, profit factor, exposure, trade count, total fees — risk-free
+  rate stated explicitly on every report.
+- **API server** (FastAPI): thin REST + WebSocket push (~5s refresh);
+  failures surface as STALE with the error, never extrapolated; Tiingo
+  stocks are freshness-capped at "yesterday's close".
+- **Dashboard** (Next.js/TS): cost attribution front and center (gross /
+  fees / slippage / net + costs as % of gross), verdict panel that can never
+  show green for low-N/overfit/insignificant strategies, gross-vs-net
+  equity overlay, drawdown chart, sortable OOS comparison table, trade log,
+  live-vs-backtest panel with trade entry, live advisory strip
+  (state readouts, never recommendations), LIVE / EOD / STALE indicators.
+  Displays backend numbers verbatim; **never recomputes**.
 
-Deferred to the next phases (per the agreed build order): Tiingo stocks
-provider, walk-forward/OOS + deflated Sharpe, Monte Carlo (block bootstrap),
-the live comparison module, the dashboard, and the live advisory panel.
+Not yet built (known limitations, stated rather than papered over):
+rolling multi-fold walk-forward (current split is single anchored IS/OOS),
+size-dependent slippage, Monte Carlo re-running strategies on resampled
+price paths (current default resamples the strategy's realized bar
+returns), universe screening (blocked by the `# SURVIVORSHIP RISK` marker
+until delisted names are handled).
 
 ## The two honesty proofs
 
@@ -89,17 +110,35 @@ uv run pytest tests/test_execution_timing.py tests/test_indicator_leakage.py -v
 # Backend
 cd backend
 uv sync
-uv run pytest                      # 54 tests
+uv run pytest                      # 103 tests
 
-# The phase-1 reference run (requires network access to api.binance.com):
+# The honest default: walk-forward (params IS, headline OOS, deflated Sharpe)
+uv run quantskeptic walkforward --symbol BTC/USDT --timeframe 1d --years 5 \
+    --strategy sma
+
+# Single-split backtest (prints an OPTIMISTIC in-sample warning by design):
 uv run quantskeptic backtest --symbol BTC/USDT --timeframe 1d --years 5 \
     --strategy sma --param fast=20 --param slow=50
 
-# Frontend (scaffold)
+# Monte Carlo (block bootstrap, seed logged):
+uv run quantskeptic montecarlo --symbol BTC/USDT --strategy sma
+
+# Log a real trade you executed manually + compare vs the model:
+uv run quantskeptic log-trade --symbol BTC/USDT --side buy --size 0.01 \
+    --intended 60000 --fill 60030 --fees 0.6
+uv run quantskeptic live-report
+
+# API server for the dashboard:
+uv run quantskeptic serve          # http://127.0.0.1:8000
+
+# Dashboard:
 cd ../frontend
 npm install
-npm run dev
+npm run dev                        # http://localhost:3000
 ```
+
+(All market-data commands require network access to the exchange /
+Tiingo; see the note below.)
 
 If market data cannot be fetched, the tool **refuses and says so** — it never
 substitutes synthetic or cached-stale data silently. (Note: sandboxed CI/dev
